@@ -1,0 +1,294 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=2.5cm}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!8}
+}
+
+\title{%
+  \textbf{tt-checker: An Extensible Dependent Type Checker}\\[0.4em]
+  \large Implementation Report and Empirical Verification
+}
+\author{tt-checker contributors}
+\date{June 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We report on \textsf{tt-checker}, a Haskell implementation of a Martin-L\"of type theory (MLTT) kernel extended by pluggable modules for modal type theory, axiomatic and cubical homotopy type theory, opetopic type theory, and differential-cohesive HoTT. The artifact comprises approximately fifty library modules, a surface parser and pretty-printer, a read-eval-print loop (REPL), and an automated test suite of 145 HSpec examples with zero reported failures at the time of writing. We describe the architecture, the verification methodology, and the \emph{exact scope} of what is and is not established: regression tests and fuel-bounded checking provide engineering evidence of correctness on covered scenarios, but no formal metatheory is mechanized in this repository.
+\end{abstract}
+
+\section{Introduction}
+
+Dependent type theory underpins proof assistants such as Agda, Coq, and Lean. Research type theories---modal dependent type theory~\cite{gratzer2020}, cubical type theory~\cite{cchm2016}, synthetic opetopic type theory~\cite{finster2017}, and cohesive HoTT~\cite{shulman2018}---extend MLTT with modalities, computational paths, higher-dimensional cells, or geometric structure. Implementing several such systems in one codebase without duplicating the MLTT kernel is a non-trivial software engineering problem.
+
+\textsf{tt-checker} addresses this by isolating a trusted MLTT kernel and routing all extended syntax through a single \emph{extension interface}. Six \emph{theory assemblies} register disjoint extension sets at load time; the user selects one via \texttt{--theory=} or the REPL \texttt{:theory} command.
+
+\subsection{Contributions (as implemented)}
+
+\begin{enumerate}
+  \item A bidirectional MLTT kernel with evaluation, quotation (NbE), definitional conversion, predicative universes, and fuel-bounded type checking (\texttt{Core.*}).
+  \item A registry-based extension API (\texttt{Ext.Interface}) used by modal, HoTT, cubical, opetopic, and cohesive modules without modifying kernel internals.
+  \item Six loadable theory configurations (\texttt{Theories.Loader}).
+  \item Surface syntax, pretty-printing, and a REPL (\texttt{Parser.*}, \texttt{Pretty.*}, \texttt{app/Main.hs}).
+  \item A structured test suite (\texttt{test/Test/}) with 145 automated examples.
+\end{enumerate}
+
+\subsection{What this document does \emph{not} claim}
+
+We do \textbf{not} present a machine-checked proof of normalization, subject reduction, or consistency. References to decidability in the implementation follow engineering conventions (NbE on finite syntax trees, fuel counters, opaque axioms) documented in the source; these are design intentions, not theorems proved here.
+
+\section{Architecture}
+
+Figure~\ref{fig:arch} summarizes the dependency structure (ASCII diagram reproduced from \texttt{README.md}).
+
+\begin{figure}[ht]
+\centering
+\small
+\begin{lstlisting}
+         Main (REPL)
+              |
+    Parser / Pretty / Theories.Loader
+              |
+       Ext.Interface (registry)
+              |
+    Core: Syntax, Eval, Quote, Conv, Check
+              ^
+    Ext/Modal, Ext/HoTT, Ext/Cubical, Ext/Opetopic, Ext/Cohesive
+\end{lstlisting}
+\caption{Layered architecture of \textsf{tt-checker}.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Kernel}
+
+Terms are represented in \texttt{Core.Syntax}; values and closures in \texttt{Core.Value}. Evaluation (\texttt{Core.Eval}) maps terms to weak head normal forms. Quotation (\texttt{Core.Quote}) reifies values for comparison and display. Conversion (\texttt{Core.Conv}) implements definitional equality on values; cubical path $\eta$ is injected via an override hook in \texttt{Ext.Cubical.Conv}, not in the pure MLTT kernel.
+
+Type checking is bidirectional (\texttt{Core.Check}): synthesis (\texttt{infer}) and checking (\texttt{check}). The \texttt{TC} monad (\texttt{Core.TC}) threads the context, errors, and a fuel counter (\texttt{defaultFuel = 10000}).
+
+\subsection{Extension interface}
+
+Each extension exports a \texttt{TheoryExtension} record with hooks for check, infer, eval, conv, quote, context operations, and pretty-printing. Registration is dynamic (\texttt{registerExtension}); duplicate tags fail at registration time (test: \emph{registerExtension rejects duplicate tags}).
+
+Extended syntax appears as \texttt{ExtTerm tag args} nodes. The kernel dispatches these to the registry; extensions recursively call \texttt{Core.Check} on MLTT subterms.
+
+\subsection{Theory assemblies}
+
+Table~\ref{tab:theories} lists the six shipped theories and their CLI identifiers (from \texttt{Theories.Loader}).
+
+\begin{table}[ht]
+\centering
+\caption{Shipped theory configurations.}
+\label{tab:theories}
+\begin{tabular}{@{}lll@{}}
+\toprule
+CLI name & Haskell loader & Primary reference \\
+\midrule
+\texttt{mltt} & \texttt{mlttTheory} & Martin-L\"of~\cite{martinlof1984} \\
+\texttt{modal} & \texttt{modalS4} & Gratzer et al.~\cite{gratzer2020} \\
+\texttt{book-hott} & \texttt{bookHoTTTheory} & HoTT Book~\cite{hottbook2013} \\
+\texttt{cubical} & \texttt{cubicalTheory} & CCHM~\cite{cchm2016} \\
+\texttt{opetopic} & \texttt{opetopicTheory} & Finster--Mimram~\cite{finster2017} \\
+\texttt{dc-hott} & \texttt{dcHoTTTheory} & Shulman~\cite{shulman2018} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Loading \texttt{opetopic} emits a stderr warning that metatheory is not fully verified (\texttt{Theories.OpTT}). The loader rejects a configuration that would combine cubical and opetopic in one theory identifier (test: \emph{never combines cubical and opetopic in one theory id}).
+
+\section{Implemented logical features}
+
+We summarize features with direct ties to tests. Omitted items are not claimed.
+
+\subsection{MLTT}
+
+The kernel supports $\Pi$, $\Sigma$, $\mathrm{Id}$, $\mathbb{N}$ (zero, successor, eliminator), $\mathrm{Unit}$, $\mathrm{Empty}$, and universes $\mathsf{U}_i$. Tests establish:
+\begin{itemize}
+  \item Polymorphic identity $\Pi(A:\mathsf{U}_0).\,\Pi(x:A).\,A$;
+  \item Function composition on $\mathbb{N}\to\mathbb{N}$;
+  \item Definitional $\mathrm{NatElim}$ reduction (iterators on 1 and 3);
+  \item $\Sigma$ pairs and swap on $\mathrm{Unit}\times\mathrm{Unit}$;
+  \item $\mathsf{J}$ at reflexivity on $\mathbb{N}$ with constant motive;
+  \item $\mathsf{U}_0 : \mathsf{U}_1$.
+\end{itemize}
+
+\subsection{Modal type theory (S4 box)}
+
+Modal types $\langle A\rangle_{\mathsf{box}}$, introduction, and elimination under locks are implemented (\texttt{Ext.Modal.*}). Tests cover necessitation, lock-elimination typing, the 4-axiom $\mathsf{box}\,A\to\mathsf{box}\,\mathsf{box}\,A$, and modal $\beta$ reduction.
+
+\subsection{Book HoTT}
+
+Univalence and function extensionality are \textbf{axiomatic} and \textbf{opaque} (\texttt{Ext.HoTT.Axiomatic}): no computational content. Tests verify typing of $\mathsf{ua}(\mathsf{idEquiv})$, $\mathsf{funext}$, and scaffolds for $\mathbb{S}^1$, propositional truncation, and suspension.
+
+\subsection{Cubical type theory}
+
+Path types (\texttt{PathP}), path abstraction, application, homogeneous composition (\texttt{hcomp}), and Glue/\texttt{ua} type formers are implemented with documented restrictions: constant-type \texttt{hcomp}, simplified \texttt{comp}, opaque \texttt{unglue}. Tests verify path $\beta$ at endpoints, path $\eta$, and composition on empty faces.
+
+\subsection{Opetopic type theory}
+
+Cells $\mathrm{Cell}_n$ for $n=0,\ldots,10$ are tested for type formation, introduction from binary functions, identity cells, and eval/quote round-trips. Shapes are finite trees only (\texttt{Ext.Opetopic.Shape}).
+
+\subsection{Differential-cohesive HoTT}
+
+The flat modality on $\mathbb{N}$, cohesive mode theory (five modalities), and two postulated axioms (shape-product preservation, infinitesimal interval) are type-checked as opaque terms (\texttt{Ext.Cohesive.Axioms}).
+
+\section{Verification methodology}
+
+\subsection{Automated tests}
+
+The test suite is executed by \texttt{cabal test}. At the time this document was generated alongside the source tree, the reported outcome was:
+
+\begin{center}
+\textbf{145 examples, 0 failures.}
+\end{center}
+
+Tests construct explicit witness terms in Haskell and call \texttt{Core.Check.checkTop}, \texttt{inferTop}, or extension-aware wrappers with appropriate contexts and registered extensions (\texttt{withExtensions}, \texttt{loadTheory}).
+
+\subsection{Build discipline}
+
+The Cabal package enables \texttt{-Wall -Werror} for library, executable, and tests (\texttt{tt-checker.cabal}, \texttt{cabal.project}), treating compiler warnings as errors.
+
+\subsection{Parser and REPL}
+
+Parser tests cover MLTT and modal surface forms (\texttt{ParserSpec}). The REPL (\texttt{app/Main.hs}) supports \texttt{:check}, \texttt{:infer}, \texttt{:norm}, \texttt{:load}, \texttt{:theory}, and \texttt{:help}. Interactive REPL behavior is not part of the HSpec suite; manual sessions use ASCII syntax (\texttt{lam}, \texttt{U0}, \texttt{box}).
+
+\subsection{Limits of empirical verification}
+
+Passing 145 tests means: for each tested term and context, the checker produced the expected typing or conversion outcome. It does \textbf{not} imply:
+\begin{itemize}
+  \item Coverage of all possible terms or all rules in the cited papers;
+  \item Soundness relative to a set-theoretic or categorical model;
+  \item Correctness of the parser on all syntactic inputs;
+  \item That fuel exhaustion never occurs on well-typed terms outside tested shapes.
+\end{itemize}
+
+\section{Termination and conversion}
+
+\subsection{Fuel-bounded type checking}
+
+Each recursive call in \texttt{infer}/\texttt{check} invokes \texttt{tickFuel}. Exhaustion raises \texttt{InternalError "fuel exhausted"}. This guarantees termination of the checker \emph{as a program} for all inputs, at the cost of rejecting some derivations that would succeed with higher fuel.
+
+\subsection{NbE and conversion}
+
+Conversion operates on values produced by evaluation. Extension nodes either reduce (modal $\beta$, path $\beta$) or compare opaquely (HoTT axioms, parts of Glue). The cubical path $\eta$ rule is isolated in \texttt{Ext.Cubical.Conv} so the MLTT kernel does not inherit path $\eta$ globally.
+
+\section{Known limitations (from source documentation)}
+
+Table~\ref{tab:limits} aggregates \texttt{Known limitations} comments in the codebase.
+
+\begin{table}[ht]
+\centering
+\caption{Documented implementation limitations.}
+\label{tab:limits}
+\small
+\begin{tabular}{@{}p{0.22\linewidth}p{0.68\linewidth}@{}}
+\toprule
+Area & Limitation \\
+\midrule
+MLTT library & No shipped \texttt{Bool}, \texttt{List}, etc. \\
+Book HoTT & \texttt{ua}, \texttt{funext} without computation rules \\
+Cubical & Constant \texttt{hcomp}; simplified \texttt{comp}; opaque \texttt{unglue} \\
+Opetopic & Finite trees; experimental warning \\
+Cohesive & Axioms are postulates \\
+Session & One active theory per process \\
+Parser & Unbound identifiers rejected at parse time \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Related work and references}
+
+Our architecture follows the plugin pattern common in proof assistant kernels (external plugins over a small core). Modal, cubical, and cohesive fragments follow the cited literature; we implement checker rules aligned with those presentations where tests exist, not full paper-for-paper coverage.
+
+\section{Conclusion}
+
+\textsf{tt-checker} demonstrates that a single MLTT kernel can host multiple research type theories through a uniform extension interface, with regression tests spanning MLTT, modal, HoTT, cubical, opetopic, and cohesive fragments. Success in this project means: the artifact builds under strict warnings, the documented test suite passes, and each theory loads independently---not that the union of extensions has been formally proved consistent or complete.
+
+Future work outside the current artifact includes mechanized metatheory, a standard library, richer cubical composition, computational univalence, and expanded surface syntax.
+
+\section*{Artifact availability}
+
+\begin{itemize}
+  \item Repository layout: \texttt{src/Core}, \texttt{src/Ext}, \texttt{src/Theories}, \texttt{test/Test}, \texttt{app/Main.hs}
+  \item Build: \texttt{cabal build \&\& cabal test}
+  \item Documentation: \texttt{README.md}, \texttt{docs/ARCHITECTURE.md}, \texttt{docs/TESTING.md}, \texttt{docs/DECIDABILITY.md}
+\end{itemize}
+
+\bibliographystyle{plain}
+\begin{thebibliography}{10}
+
+\bibitem{martinlof1984}
+P.~Martin-L\"of.
+\newblock \emph{Intuitionistic Type Theory}.
+\newblock Bibliopolis, 1984.
+
+\bibitem{gratzer2020}
+D.~Gratzer, A.~Kavvos, A.~Nuyts, and L.~Birkedal.
+\newblock Multimodal dependent type theory.
+\newblock Logical Methods in Computer Science, 2020.
+
+\bibitem{hottbook2013}
+The Univalent Foundations Program.
+\newblock \emph{Homotopy Type Theory: Univalent Foundations for Mathematics}.
+\newblock Institute for Advanced Study, 2013.
+
+\bibitem{cchm2016}
+T.~Cohen, T.~Coquand, S.~Huber, and A.~M\"ortberg.
+\newblock Cubical type theory: a constructive interpretation of the univalence axiom.
+\newblock TYPES, 2016.
+
+\bibitem{angiuli2018}
+R.~Angiuli, C.~Favonia, and R.~Harper.
+\newblock Cartesian cubical computational type theory.
+\newblock POPL, 2018.
+
+\bibitem{huber2016}
+S.~Huber.
+\newblock \emph{Cubical Interpretations of Type Theory}.
+\newblock PhD thesis, University of Gothenburg, 2016.
+
+\bibitem{finster2017}
+E.~Finster and S.~Mimram.
+\newblock A type-theoretic definition of weak $\omega$-categories.
+\newblock LMCS, 2017.
+
+\bibitem{schreiber2013}
+U.~Schreiber.
+\newblock \emph{Differential Cohomology in a Cohesive Infinity-Topos}.
+\newblock 2013.
+
+\bibitem{shulman2018}
+M.~Shulman.
+\newblock Brouwer's fixed-point theorem in real-cohesive homotopy type theory.
+\newblock MFPS, 2018.
+
+\bibitem{kapulkin2012}
+K.~Kapulkin and P.~Lumsdaine.
+\newblock The homotopy theory of $(\infty,1)$-categories.
+\newblock arXiv:1204.2737, 2012.
+
+\end{thebibliography}
+
+\end{document}

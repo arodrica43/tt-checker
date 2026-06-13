@@ -1,0 +1,7 @@
+packages: .
+
+with-compiler: ghc
+tests: True
+
+package tt-checker
+  ghc-options: -Wall -Werror

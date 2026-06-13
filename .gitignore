@@ -1,0 +1,30 @@
+dist-newstyle/
+dist/
+.stack-work/
+cabal.sandbox.config
+*.hi
+*.o
+*.chi
+*.chs.h
+*.dyn_o
+*.dyn_hi
+.hpc
+.hsenv
+.cabal-sandbox/
+cabal.project.local
+cabal.project.local~
+.HTF/
+.ghc.environment.*
+
+# LaTeX build artifacts
+docs/paper/*.aux
+docs/paper/*.log
+docs/paper/*.out
+docs/paper/*.pdf
+docs/paper/*.toc
+docs/paper/*.fls
+docs/paper/*.fdb_latexmk
+docs/paper/*.synctex.gz
+
+# Local scratch notes
+_*.txt
